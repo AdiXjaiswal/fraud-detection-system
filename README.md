@@ -51,4 +51,4 @@ Synthetic event ground truth --> delayed feedback simulator
 - Document setup, architecture, assumptions, and a working end-to-end demo.
 
 ## What is being completed
-- Nothing
+- EDA is completed and all the information and findings are stored in a [data_dictionary.md](fraud-detection-system/data/data_dictionary.md)
