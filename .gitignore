@@ -11,3 +11,4 @@ wheels/
 
 docs/fraud_detection_8_day_work_plan.md
 data/raw/
+data/processed/
