@@ -1,5 +1,6 @@
-from src.fraud_detection.models.evaluate import evaluate_model
+def main():
+    print("Hello from fraud-detection-system!")
 
 
 if __name__ == "__main__":
-    evaluate_model()
+    main()
