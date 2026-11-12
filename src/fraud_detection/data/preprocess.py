@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 import numpy as np
-from load_data import data_loader
+from fraud_detection.data.load_data import data_loader
 
 def create_temporal_features(df):
     # temporal data
