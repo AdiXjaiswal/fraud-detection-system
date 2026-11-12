@@ -1,0 +1,84 @@
+{
+    "model_name": "baseline_logistic_regression",
+    "model_type": "LogisticRegression",
+    "version": "1.0.0",
+    "created_at": "2026-11-12T05:40:04Z",
+    "features": [
+        "step",
+        "amount",
+        "oldbalanceOrg",
+        "oldbalanceDest",
+        "hour_of_day",
+        "day_of_month",
+        "log_amount",
+        "balanceDrainedRatio",
+        "is_merchant_destination",
+        "dest_txn_count",
+        "dest_unique_senders",
+        "dest_avg_amount",
+        "dest_total_amount",
+        "type_CASH_IN",
+        "type_CASH_OUT",
+        "type_DEBIT",
+        "type_PAYMENT",
+        "type_TRANSFER"
+    ],
+    "hyperparameters": {
+        "class_weight": "balanced",
+        "solver": "lbfgs",
+        "max_iter": 1000,
+        "random_state": 42
+    },
+    "preprocessing": {
+        "scaler": "StandardScaler",
+        "fit_split": "train_only"
+    },
+    "split_strategy": {
+        "method": "chronological_by_step",
+        "train_step_range": [
+            1,
+            323
+        ],
+        "val_step_range": [
+            323,
+            378
+        ],
+        "test_step_range": [
+            378,
+            743
+        ],
+        "train_ratio": 0.7,
+        "val_ratio": 0.15,
+        "test_ratio": 0.15
+    },
+    "selected_threshold": 0.9999924460569746,
+    "threshold_selection_strategy": "max_f1_on_validation",
+    "validation_metrics": {
+        "Dataset": "Validation (Tuned)",
+        "Threshold": 0.999992,
+        "Precision": 0.4731,
+        "Recall": 0.2349,
+        "F1-Score": 0.3139,
+        "PR-AUC": 0.192,
+        "ROC-AUC": 0.984,
+        "FPR (%)": 0.0154,
+        "TP": 132,
+        "FP": 147,
+        "TN": 953684,
+        "FN": 430
+    },
+    "test_metrics": {
+        "Dataset": "Test (Tuned 1.0000)",
+        "Threshold": 0.999992,
+        "Precision": 0.9418,
+        "Recall": 0.2505,
+        "F1-Score": 0.3957,
+        "PR-AUC": 0.4526,
+        "ROC-AUC": 0.9817,
+        "FPR (%)": 0.0065,
+        "TP": 1004,
+        "FP": 62,
+        "TN": 950323,
+        "FN": 3004
+    }
+}
