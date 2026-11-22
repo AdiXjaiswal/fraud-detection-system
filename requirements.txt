@@ -3,9 +3,13 @@ numpy
 matplotlib
 seaborn
 
+sdv
+
 scikit-learn 
 xgboost
 catboost
 lightgbm
 
 ipykernel
+confluent-kafka
+# pytest
