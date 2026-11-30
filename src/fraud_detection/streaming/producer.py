@@ -1,19 +1,16 @@
 import json
 import logging
-import time
-import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, Optional
 
 from confluent_kafka import KafkaError, Producer
-
-from fraud_detection.data.load_data import load_splitted_data
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("transactions_producer")
+
+_default_producer: Optional[Producer] = None
 
 
 def delivery_callback(err: KafkaError, msg: Any) -> None:
@@ -22,77 +19,93 @@ def delivery_callback(err: KafkaError, msg: Any) -> None:
         logger.error(f"Message delivery failed: {err}")
     else:
         logger.info(
-            f"Delivered event to topic='{msg.topic()}' partition=[{msg.partition()}] offset={msg.offset()}"
+            f"Delivered transaction to topic='{msg.topic()}' "
+            f"partition=[{msg.partition()}] offset={msg.offset()}"
         )
 
 
-def create_producer(bootstrap_servers: str = "localhost:9092", client_id: str = "transactions-producer") -> Producer:
-    """Initialize and return a Confluent Kafka Producer instance."""
+def create_producer(
+    bootstrap_servers: str = "localhost:9092",
+    client_id: str = "transactions-producer",
+) -> Producer:
+    """Initialize and return a configured Confluent Kafka Producer."""
     conf = {
         "bootstrap.servers": bootstrap_servers,
         "client.id": client_id,
-        "acks": "all",  # Ensure leader and replicas acknowledge
+        "acks": "all",  # All in-sync replicas must acknowledge
         "retries": 3,
-        "linger.ms": 5,  # Slight batching efficiency
+        "linger.ms": 5,  # Micro-batching efficiency
     }
     return Producer(conf)
 
 
-def generate_sample_transaction() -> List[Dict[str, Any]]:
-    """Generate a sample transaction event following the PaySim schema contract."""
-
-    df = load_splitted_data("data/raw/pay_sim_data.csv", "test")
-
-    event_df = df.head(10).copy()
-
-    event_df["event_id"] = [uuid.uuid4().hex[:10] for _ in range(len(event_df))]
-    event_df["event_time"] = [datetime.now(timezone.utc).isoformat() for _ in range(len(event_df))]
-
-    return event_df.to_dict(orient="records") # convert to List of Dict
+def get_default_producer(bootstrap_servers: str = "localhost:9092") -> Producer:
+    """Lazily initialize and return a shared singleton Producer instance."""
+    global _default_producer
+    if _default_producer is None:
+        _default_producer = create_producer(bootstrap_servers=bootstrap_servers)
+    return _default_producer
 
 
-def publish_transaction(producer: Producer, topic: str, event: Dict[str, Any]) -> None:
-    """Serialize and send transaction event to Kafka."""
-    key = event["event_id"]
-    payload = json.dumps(event).encode("utf-8")
+def publish_transaction(
+    transaction: Any,
+    topic: str = "transactions",
+    producer: Optional[Producer] = None,
+) -> None:
+    """Serialize and publish a preprocessed transaction to Kafka.
 
-    # produce() is asynchronous
-    producer.produce(
-        topic=topic,
-        key=key.encode("utf-8"),
+    Parameters
+    ----------
+    transaction : Dict[str, Any] or Producer (if called with legacy (producer, topic, tx))
+        Transaction dictionary containing 'transaction_id' and feature fields.
+    topic : str, default 'transactions'
+        Kafka topic to publish to.
+    producer : Optional[Producer], default None
+        Specific Producer to use. If None, uses shared default producer.
+    """
+    # Support both (transaction, topic=..., producer=...) and (producer, topic, transaction)
+    if hasattr(transaction, "produce"):
+        target_producer = transaction
+        target_topic = topic
+        target_tx = producer
+    else:
+        target_producer = producer or get_default_producer()
+        target_topic = topic
+        target_tx = transaction
+
+    if target_tx is None:
+        raise ValueError("Transaction payload cannot be None.")
+
+    # Convert pandas Series or mapping to dict if needed
+    if hasattr(target_tx, "to_dict"):
+        payload_dict = target_tx.to_dict()
+    else:
+        payload_dict = dict(target_tx)
+
+    # Use transaction_id as the Kafka partitioning key
+    txn_id = str(payload_dict.get("transaction_id", ""))
+    key = txn_id.encode("utf-8") if txn_id else None
+
+    # Safe JSON serialization handling numpy/datetime scalars
+    payload = json.dumps(payload_dict, default=str).encode("utf-8")
+
+    # Publish asynchronously
+    target_producer.produce(
+        topic=target_topic,
+        key=key,
         value=payload,
         callback=delivery_callback,
     )
-    # Serve delivery report callbacks from previous produce requests
-    producer.poll(0)
+    # Trigger delivery report callbacks
+    target_producer.poll(0)
 
 
-def main():
-    bootstrap_servers = "localhost:9092"
-    topic = "transactions"
+def flush_producer(producer: Optional[Producer] = None, timeout: float = 10.0) -> int:
+    """Flush pending messages in the producer buffer.
 
-    logger.info(f"Starting sample producer (Broker: {bootstrap_servers}, Topic: {topic})")
-    producer = create_producer(bootstrap_servers=bootstrap_servers)
-
-    try:
-        # Publish 5 sample transactions
-        event = generate_sample_transaction()
-        for i in range(len(event)):
-            logger.info(f"Producing transaction of event_id: {event[i]["event_id"]}")
-            publish_transaction(producer, topic, event[i])
-            time.sleep(0.5) # work as event rate [delay = 1/event per sec] (now delay=0.5)
-
-    except KeyboardInterrupt:
-        logger.info("Producer interrupted by user.")
-    finally:
-        # Wait for all outstanding messages to be delivered
-        logger.info("Flushing producer buffer...")
-        remaining = producer.flush(timeout=10)
-        if remaining > 0:
-            logger.warning(f"{remaining} messages still in buffer after timeout.")
-        else:
-            logger.info("All messages successfully flushed.")
-
-
-if __name__ == "__main__":
-    main()
+    Returns the number of remaining messages still in buffer after timeout.
+    """
+    p = producer or _default_producer
+    if p is not None:
+        return p.flush(timeout=timeout)
+    return 0

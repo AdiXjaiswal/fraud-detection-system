@@ -123,9 +123,12 @@ def preprocess_pipeline(df, output_path="data/processed/cleaned_data.csv"):
     create_transaction_features(df)
     create_destination_features(df)
     # create_balance_features(df)
+    
     df = encode_categorical_features(df)
     df = drop_unnecessary_columns(df)
-    save_processed_data(df, output_path)
+
+    if output_path: save_processed_data(df, output_path)
+
     print("[INFO] Preprocessing done")
     return df
 

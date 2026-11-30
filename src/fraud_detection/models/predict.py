@@ -16,11 +16,9 @@ def get_prediction(
             model_path = resolved_path
 
     # Drop target column if present
-    for col in ['isFraud', 'isfraud']:
-        if col in X_data.columns:
-            X_data = X_data.drop(columns=[col])
-            print(f"[INFO] Dropped target column '{col}'")
-            break
+    if 'isFraud' in X_data.columns:
+        X_data = X_data.drop('isFraud')
+        print("[INFO] Dropped target column 'isFraud'")
 
     # loading model from model_path
     model = joblib.load(model_path)
