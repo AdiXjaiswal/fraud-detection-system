@@ -50,8 +50,9 @@ def sample_txn_gen(
     total_records = len(df)
     logger.info(f"Preparing {total_records:,} transactions for streaming...")
 
-    # Assign unique business transaction identifiers
-    df["transaction_id"] = [uuid.uuid4().hex[:10] for _ in range(total_records)]
+    # Assign unique integer transaction identifiers compatible with PostgreSQL BIGINT
+    start_id = int(time.time() * 1000)
+    df["transaction_id"] = [start_id + i for i in range(total_records)]
 
     # Shuffle transactions to simulate randomized streaming arrival
     df = df.sample(frac=1).reset_index(drop=True)

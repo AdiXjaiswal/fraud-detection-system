@@ -13,3 +13,7 @@ lightgbm
 ipykernel
 confluent-kafka
 # pytest
+
+sqlalchemy 
+psycopg[binary] 
+python-dotenv

@@ -10,6 +10,8 @@ from confluent_kafka import Consumer, KafkaError, KafkaException
 from fraud_detection.data.preprocess import preprocess_pipeline
 from fraud_detection.models.predict import get_prediction
 
+from fraud_detection.database.repositories.txn_repository import insert_transaction
+
 # Micro-batching default configuration
 BATCH_SIZE = 100          # Trigger processing when 100 events accumulate
 BATCH_TIMEOUT_SEC = 2.0   # Or trigger if 2 seconds elapse with pending events
@@ -101,6 +103,22 @@ class FraudStreamConsumer:
         for col in FEATURE_COLS:
             if col not in processed_df.columns:
                 processed_df[col] = 0
+
+        # Renaming columns according to DB schema
+        db_df = batch_df.rename(columns={
+            "nameOrig": "name_org",
+            "oldbalanceOrg": "old_balance_org",
+            "newbalanceOrig": "new_balance_org",
+            "nameDest": "name_dest",
+            "oldbalanceDest": "old_balance_dest",
+            "newbalanceDest": "new_balance_dest",
+        })
+
+        # Storing txns into DB
+        try:
+            insert_transaction(db_df)
+        except Exception as e:
+            logger.error(f"Database insertion failed for batch of {len(batch_df)}: {e}")
 
         X_features = processed_df[FEATURE_COLS]
 
