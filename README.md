@@ -1,54 +1,208 @@
 # Real-Time Fraud Detection System
 
-## Project objective
+## Project Overview
 
-Build an end-to-end, production-style fraud detection prototype using the [PaySim mobile-money transaction dataset](https://www.kaggle.com/datasets/ealaxi/paysim1). The first milestone prioritizes the backend data pipeline, model-serving API, and a basic operational dashboard. A richer Streamlit application and advanced MLOps capabilities can follow after the 8-day sprint.
+This system implements a complete end-to-end fraud detection pipeline that processes financial transactions in real-time using Apache Kafka, applies machine learning-based fraud detection, and maintains a feedback loop for model evaluation and improvement.
 
-The system should demonstrate this flow:
+## Architecture
 
-``` text
-PaySim historical data
+The system follows this data flow:
+
+```
+PaySim synthetic transaction data
         |
         v
-Kaggle: exploration, baseline training, model evaluation
-        |
-        v
-Exported model + preprocessing artifacts
-        |
-        v
-Local transaction simulator --> Kafka --> Stream processor
-                                      |          |
-                                      |          v
-                                      |     Feature preparation
-                                      |          |
-                                      |          v
-                                      |      FastAPI + model
-                                      |          |
-                                      v          v
-                                PostgreSQL <-- prediction log
-                                      |
-                                      v
-                           Basic monitoring dashboard
-
-Synthetic event ground truth --> delayed feedback simulator
-                                      |
-                                      v
-                           Evaluation / monitoring tables
+Transaction Simulator --> Kafka Broker --> Stream Processor
+                                |          |
+                                |          v
+                                |      Feature Engineering
+                                |          |
+                                |          v
+                                |      Random Forest Model
+                                |          |
+                                v          v
+                        PostgreSQL <-- Prediction Storage
+                                |
+                                v
+                        Kafka Feedback Topic
+                                |
+                                v
+                        Feedback Consumer
+                                |
+                                v
+                        Fraud Alert Updates
+                                |
+                                v
+                        PostgreSQL (Feedback)
 ```
 
-**Time budget:** 3--4 hours per day, 8 core days (approximately 24--32 hours). This is a focused MVP sprint, not a claim that every production concern can be completed in eight days.
+## Completed Components
 
-## Deliverables:
-- Load and understand PaySim data; document its schema and limitations.
-- Create a reproducible data preparation pipeline and a leakage-safe baseline model.
-- Save the trained model and preprocessing configuration as versioned artifacts.
-- Run a local Kafka broker and publish transaction events from a simulator.
-- Consume events, score them through a FastAPI inference service, and persist predictions.
-- Store raw events, prediction records, and delayed feedback in PostgreSQL.
-- Provide API endpoints for health checks, single-transaction scoring, and prediction retrieval.
-- Provide a basic dashboard or API-backed monitoring view for transaction volume, flagged transactions, and prediction outcomes.
-- Demonstrate delayed ground-truth feedback without exposing labels to the model.
-- Document setup, architecture, assumptions, and a working end-to-end demo.
+### 1. Data Pipeline
 
-## What is being completed
-- EDA is completed and all the information and findings are stored in a [data_dictionary.md](fraud-detection-system/data/data_dictionary.md)
+#### Transaction Ingestion (`src/fraud_detection/simulator/txn_generator.py`)
+- Loads test split (last 15%) transaction data from PaySim dataset
+- Assigns unique transaction IDs compatible with PostgreSQL
+- Shuffles transactions for realistic streaming simulation
+- Strips target leakage columns (`isFraud`, `isFlaggedFraud`) before streaming
+
+#### Feedback Generation (`src/fraud_detection/simulator/feedback_generator.py`)
+- Implements delayed feedback simulation
+- Posts ground-truth labels 30 seconds after initial transaction streaming
+- Ensures labels are not visible to the model during prediction
+
+### 2. Kafka Streaming Layer
+
+#### Producer (`src/fraud_detection/streaming/producer.py`)
+- Publishes transactions to Kafka `transactions` topic
+- Configurable bootstrap servers (default: `localhost:9092`)
+- Asynchronous message delivery with acknowledgments
+- Micro-batching support for efficiency
+
+#### Consumer (`src/fraud_detection/streaming/consumer.py`)
+- **FraudStreamConsumer** class for real-time transaction processing
+- Micro-batch processing (configurable batch size and timeout)
+- Feature engineering integration
+- PostgreSQL insertion with fraud alert generation
+
+#### Feedback Producer (`src/fraud_detection/streaming/feedback_producer.py`)
+- Publishes delayed ground-truth feedback to `feedbacks` topic
+
+#### Feedback Consumer (`src/fraud_detection/streaming/feedback_consumer.py`)
+- **FeedbackConsumer** class for processing actual fraud labels
+- Compares predictions against ground truth
+- Updates fraud alert statuses to `CONFIRMED_FRAUD` or `FALSE_POSITIVE`
+- Reports model evaluation metrics (TP, TN, FP, FN, accuracy)
+
+### 3. Feature Engineering (`src/fraud_detection/data/preprocess.py`)
+The preprocessing pipeline creates 18 engineered features:
+
+- **Temporal Features**: `hour_of_day`, `day_of_month`, `log_amount`
+- **Transaction Features**: `amount_range`, `balanceDrainedRatio`, `is_merchant_destination`
+- **Destination Features**: `dest_txn_count`, `dest_unique_senders`, `dest_avg_amount`, `dest_total_amount`
+- **Categorical Encoding**: One-hot encoded transaction types (`type_CASH_IN`, `type_CASH_OUT`, `type_DEBIT`, `type_PAYMENT`, `type_TRANSFER`)
+
+### 4. Database Layer
+
+#### PostgreSQL Schema
+The system uses a normalized schema with foreign key relationships:
+
+- **transactions**: Raw transaction data
+- **predictions**: Model outputs with fraud probability
+- **fraud_alerts**: High-risk transaction alerts
+- **transaction_feedback**: Ground-truth labels for evaluation
+
+#### Repositories
+- `txn_repository.py`: Transaction insertion
+- `prediction_repository.py`: Prediction storage
+- `fraud_alert_repository.py`: Alert insertion and updates
+- `feedback_repository.py`: Feedback storage
+
+### 5. Machine Learning Model
+
+#### Model Artifacts (`artifacts/model/`)
+- `random_forest_classifier.joblib`: Trained Random Forest model (100 estimators)
+- `baseline_logistic_regression.joblib`: Baseline classifier for comparison
+
+#### Prediction Service (`src/fraud_detection/models/predict.py`)
+- Loads model from artifacts directory
+- Supports probability-based predictions
+- Generates unique prediction IDs
+
+#### Model Performance (from `random_forest_metadata.json`)
+- **Validation F1-Score**: 0.9617, ROC-AUC: 1.0
+- **Test F1-Score**: 0.9676, ROC-AUC: 1.0
+- **Precision**: 99.79% (only 8 false positives out of test set)
+- **Recall**: 93.91%
+
+#### Model Threshold
+- Default threshold: 0.5 for binary classification
+- Configurable threshold in consumer (currently set to 0.999992 for demonstration)
+
+## Project Structure
+
+```
+fraud-detection-system/
+├── artifacts/
+│   ├── metadata/random_forest_metadata.json  # Model specifications & metrics
+│   └── model/                                  # Trained model artifacts
+│       ├── random_forest_classifier.joblib
+│       └── baseline_logistic_regression.joblib
+├── data/
+│   ├── raw/                                    # PaySim dataset
+│   └── processed/                              # Preprocessed data
+├── notebooks/                                  # Data exploration & model development
+│   ├── paysim_eda.ipynb                       # Exploratory data analysis
+│   ├── model_baseline.ipynb                   # Baseline models
+│   └── randomForest_model.ipynb               # Final model
+├── src/fraud_detection/
+│   ├── data/                                   # Data loading & preprocessing
+│   ├── database/                               # Database connections & repositories
+│   ├── models/                                 # Model loading & prediction
+│   ├── simulator/                              # Transaction & feedback generators
+│   └── streaming/                              # Kafka producers & consumers
+└── README.md
+```
+
+## Development Status
+
+**The pipeline is fully implemented and operational.** The system successfully:
+
+- ✅ Receives transactions and feedback through Kafka producers
+- ✅ Processes messages via consumers with preprocessing
+- ✅ Performs real-time fraud prediction using the Random Forest model
+- ✅ Stores transactions, predictions, and fraud alerts in PostgreSQL
+- ✅ Processes delayed feedback and updates alert statuses
+- ✅ Tracks model performance metrics (TP, TN, FP, FN, accuracy)
+
+**Current Phase**: Development in progress with ongoing experiments documented in Jupyter notebooks. Most exploratory data analysis and model optimization has been completed.
+
+## Usage
+
+### Start Kafka Broker
+```bash
+# Ensure Kafka are running
+```
+
+### Start Consumers (in separate terminals)
+```bash
+# Transaction consumer (processes transactions, makes predictions)
+python -m src.fraud_detection.streaming.consumer
+
+# Feedback consumer (processes ground truth labels)
+python -m src.fraud_detection.streaming.feedback_consumer
+```
+
+### Start Transaction Streaming
+```bash
+# Stream transactions to Kafka (simulates real-time data)
+python -m src.fraud_detection.simulator.txn_generator
+```
+
+### Database Configuration
+Set environment variables for PostgreSQL connection:
+```bash
+export DB_HOST=localhost
+export DB_PORT=5432
+export DB_USER=postgres
+export DB_PASSWORD=your_password
+export DB_NAME=fraud_db
+```
+
+## Key Design Decisions
+
+1. **Target Leakage Prevention**: Ground-truth fraud labels are extracted before streaming and only sent as delayed feedback, preventing model contamination.
+
+2. **Micro-batching**: Both consumers use configurable batch sizes (default: 100) and timeouts (default: 2 seconds) for efficient processing.
+
+3. **Foreign Key Relationships**: Predictions require valid transactions, and fraud alerts require valid predictions, ensuring data integrity.
+
+4. **Model Thresholding**: Multiple threshold options available for different precision/recall tradeoffs.
+
+## Inspirations
+
+For deeper insights into the implementation details, please inspect the project folder structure and the Jupyter notebooks in the `notebooks/` directory.
+
+---
+
+*This project is under active development. Contributions and suggestions are welcome.*
