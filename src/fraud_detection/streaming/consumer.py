@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -11,6 +12,8 @@ from fraud_detection.data.preprocess import preprocess_pipeline
 from fraud_detection.models.predict import get_prediction
 
 from fraud_detection.database.repositories.txn_repository import insert_transaction
+from fraud_detection.database.repositories.prediction_repository import insert_predictions
+from fraud_detection.database.repositories.fraud_alert_repository import insert_fraud_alerts
 
 # Micro-batching default configuration
 BATCH_SIZE = 100          # Trigger processing when 100 events accumulate
@@ -82,10 +85,12 @@ class FraudStreamConsumer:
 
         # Convert batch of raw transactions into DataFrame
         batch_df = pd.DataFrame(transactions)
-        txn_ids = batch_df.get("transaction_id", pd.Series(range(len(batch_df))))
+        if "transaction_id" not in batch_df.columns:
+            batch_df["transaction_id"] = [f"T{uuid.uuid4().hex[:12]}" for _ in range(len(batch_df))]
+        txn_ids = batch_df["transaction_id"]
 
         # Ensure minimal raw fields exist to safeguard against sparse events
-        for num_col in ["step", "amount", "oldbalanceOrg", "oldbalanceDest"]:
+        for num_col in ["step", "amount", "oldbalanceOrg", "newbalanceOrig", "oldbalanceDest", "newbalanceDest"]:
             if num_col not in batch_df.columns:
                 batch_df[num_col] = 0.0
         for str_col in ["type", "nameDest", "nameOrig"]:
@@ -106,28 +111,56 @@ class FraudStreamConsumer:
 
         # Renaming columns according to DB schema
         db_df = batch_df.rename(columns={
+            "type": "transaction_type",
             "nameOrig": "name_org",
             "oldbalanceOrg": "old_balance_org",
             "newbalanceOrig": "new_balance_org",
             "nameDest": "name_dest",
             "oldbalanceDest": "old_balance_dest",
             "newbalanceDest": "new_balance_dest",
-        })
+        }).copy()
 
         # Storing txns into DB
+        txns_saved = False
         try:
             insert_transaction(db_df)
+            txns_saved = True
         except Exception as e:
-            logger.error(f"Database insertion failed for batch of {len(batch_df)}: {e}")
+            logger.error(f"Database insertion failed in table 'transactions' for batch of {len(batch_df)}: {e}")
 
         X_features = processed_df[FEATURE_COLS]
 
         # Batch model inference
         try:
-            scores = get_prediction(X_features, return_proba=True)
-            is_fraud = scores >= self.model_threshold
+            prediction_df = get_prediction(X_features, return_proba=True)
+            prediction_df['transaction_id'] = batch_df['transaction_id'].values
+            prediction_df['predicted_label'] = (prediction_df['fraud_probability'] >= self.model_threshold).astype(bool)
+            prediction_df['decision'] = np.where(prediction_df['predicted_label'], "FRAUD", "LEGITIMATE")
+            
+            # Storing predictions and fraud alerts into DB only if transactions persisted (FK constraint)
+            if txns_saved:
+                predictions_saved = False
+                try:
+                    insert_predictions(prediction_df)
+                    predictions_saved = True
+                except Exception as e:
+                    logger.error(f"Database insertion failed in table 'predictions' for batch of {len(prediction_df)}: {e}")
 
-            fraud_in_batch = int(is_fraud.sum())
+                alert_df = prediction_df.loc[
+                        prediction_df['predicted_label'],
+                        ['transaction_id', 'prediction_id']
+                    ].copy()
+                if predictions_saved and len(alert_df):
+                    alert_df["alert_id"] = [f"A{uuid.uuid4().hex[:12]}" for _ in range(len(alert_df))]
+                    alert_df["status"] = "IN_REVIEW"
+
+                    # Storing fraud alerts into DB
+                    try:
+                        insert_fraud_alerts(alert_df)
+                    except Exception as e:
+                        logger.error(f"Database insertion failed in table 'fraud_alerts' for batch of {len(alert_df)}: {e}")
+
+            fraud_in_batch = int(prediction_df['predicted_label'].sum())
             self.total_batch_count += 1
             self.total_fraud_count += fraud_in_batch
             self.total_transactions_processed += len(batch_df)
@@ -144,11 +177,11 @@ class FraudStreamConsumer:
         # Log each individual transaction decision
         for idx in range(len(batch_df)):
             txn_id = txn_ids.iloc[idx]
-            score = float(scores[idx])
+            score = float(prediction_df.iloc[idx]['fraud_probability'])
             amount = batch_df.iloc[idx].get("amount", 0.0)
             tx_type = batch_df.iloc[idx].get("type", "UNKNOWN")
 
-            if is_fraud[idx]:
+            if prediction_df.iloc[idx]['predicted_label']:
                 logger.error(
                     f"🚨 [FRAUD DETECTED] Txn: {txn_id} | Type: {tx_type} | "
                     f"Amount: ${amount:,.2f} | Score: {score:.6f}"
@@ -159,8 +192,6 @@ class FraudStreamConsumer:
                     f"Amount: ${amount:,.2f} | Score: {score:.6f}"
                 )
 
-        batch_df["fraud_score"] = scores
-        batch_df["is_fraud_pred"] = is_fraud.astype(int)
         return batch_df
 
     def process_transaction(self, transaction: Dict[str, Any]) -> Optional[pd.DataFrame]:
@@ -266,45 +297,6 @@ class FraudStreamConsumer:
             if self.consumer:
                 self.consumer.close()
             logger.info("Consumer closed.")
-
-
-# Shared singleton instance for module-level functions
-_default_consumer_instance: Optional[FraudStreamConsumer] = None
-
-
-def get_default_consumer() -> FraudStreamConsumer:
-    """Return shared singleton FraudStreamConsumer instance."""
-    global _default_consumer_instance
-    if _default_consumer_instance is None:
-        _default_consumer_instance = FraudStreamConsumer()
-    return _default_consumer_instance
-
-
-def create_consumer(
-    bootstrap_servers: str = "localhost:9092",
-    group_id: str = "fraud-detection-group",
-    auto_offset_reset: str = "earliest",
-) -> Consumer:
-    """Initialize and return a Confluent Kafka Consumer instance."""
-    conf = {
-        "bootstrap.servers": bootstrap_servers,
-        "group.id": group_id,
-        "auto.offset.reset": auto_offset_reset,
-        "enable.auto.commit": True,
-        "auto.commit.interval.ms": 5000,
-    }
-    return Consumer(conf)
-
-
-def process_batch(transactions: List[Dict[str, Any]]) -> Optional[pd.DataFrame]:
-    """Module-level wrapper delegating to default FraudStreamConsumer."""
-    return get_default_consumer().process_batch(transactions)
-
-
-def process_transaction(transaction: Dict[str, Any]) -> None:
-    """Module-level wrapper delegating to default FraudStreamConsumer."""
-    get_default_consumer().process_transaction(transaction)
-
 
 def main():
     consumer_app = FraudStreamConsumer()

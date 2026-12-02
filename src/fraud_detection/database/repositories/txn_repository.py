@@ -6,12 +6,12 @@ def insert_transaction(df):
 
     query = text("""
         INSERT INTO transactions (
-            transaction_id, step, type, amount,
+            transaction_id, step, transaction_type, amount,
             name_org, old_balance_org, new_balance_org,
             name_dest, old_balance_dest, new_balance_dest
         )
         VALUES (
-            :transaction_id, :step, :type, :amount,
+            :transaction_id, :step, :transaction_type, :amount,
             :name_org, :old_balance_org, :new_balance_org,
             :name_dest, :old_balance_dest, :new_balance_dest
         )

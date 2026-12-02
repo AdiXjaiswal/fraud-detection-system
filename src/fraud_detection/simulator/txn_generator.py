@@ -52,7 +52,7 @@ def sample_txn_gen(
 
     # Assign unique integer transaction identifiers compatible with PostgreSQL BIGINT
     start_id = int(time.time() * 1000)
-    df["transaction_id"] = [start_id + i for i in range(total_records)]
+    df["transaction_id"] = [f"T{start_id + i}" for i in range(total_records)]
 
     # Shuffle transactions to simulate randomized streaming arrival
     df = df.sample(frac=1).reset_index(drop=True)
@@ -93,4 +93,4 @@ def sample_txn_gen(
 
 
 if __name__ == "__main__":
-    sample_txn_gen(limit=1000)
+    sample_txn_gen(limit=2000)
