@@ -7,12 +7,13 @@ simulator, removes target leakage, and streams preprocessed transactions to Kafk
 
 import logging
 import random
+import threading
 import time
 import uuid
 from typing import Optional
 
 from fraud_detection.data.load_data import load_splitted_data
-from fraud_detection.simulator.feedback_generator import feedback_txns
+from fraud_detection.simulator.feedback_generator import store_in_buffer
 from fraud_detection.streaming.producer import flush_producer, publish_transaction
 
 logging.basicConfig(
@@ -50,7 +51,7 @@ def sample_txn_gen(
     total_records = len(df)
     logger.info(f"Preparing {total_records:,} transactions for streaming...")
 
-    # Assign unique integer transaction identifiers compatible with PostgreSQL BIGINT
+    # Assign unique transaction identifiers compatible with PostgreSQL
     start_id = int(time.time() * 1000)
     df["transaction_id"] = [f"T{start_id + i}" for i in range(total_records)]
 
@@ -58,10 +59,16 @@ def sample_txn_gen(
     df = df.sample(frac=1).reset_index(drop=True)
 
     # Separate ground-truth labels for delayed feedback (prevents model target leakage)
+    feedback_thread: Optional[threading.Thread] = None
     if "isFraud" in df.columns:
         fraud_label_df = df[["transaction_id", "isFraud"]].copy()
-        logger.info(f"Dispatching {len(fraud_label_df):,} labels to feedback simulator...")
-        feedback_txns(fraud_label_df)
+        logger.info(f"Dispatching {len(fraud_label_df):,} labels to feedback simulator (async)...")
+        feedback_thread = threading.Thread(
+            target=store_in_buffer,
+            args=(fraud_label_df,),
+            name="feedback-store-inbuffer",
+        )
+        feedback_thread.start()
 
     # Strip leakage columns before streaming to Kafka
     drop_cols = [c for c in ["isFraud", "isFlaggedFraud"] if c in df.columns]
@@ -91,6 +98,10 @@ def sample_txn_gen(
         else:
             logger.info("All transactions successfully published and flushed.")
 
+        if feedback_thread is not None and feedback_thread.is_alive():
+            logger.info("Waiting for delayed feedback simulator thread to finish...")
+            feedback_thread.join()
+
 
 if __name__ == "__main__":
-    sample_txn_gen(limit=2000)
+    sample_txn_gen(limit=50_000)

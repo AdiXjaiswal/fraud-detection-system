@@ -15,10 +15,10 @@ PaySim synthetic transaction data
 Transaction Simulator --> Kafka Broker --> Stream Processor
                                 |          |
                                 |          v
-                                |      Feature Engineering
+                                |          Feature Engineering
                                 |          |
                                 |          v
-                                |      Random Forest Model
+                                |          Random Forest Model
                                 |          |
                                 v          v
                         PostgreSQL <-- Prediction Storage
@@ -73,6 +73,7 @@ Transaction Simulator --> Kafka Broker --> Stream Processor
 - Compares predictions against ground truth
 - Updates fraud alert statuses to `CONFIRMED_FRAUD` or `FALSE_POSITIVE`
 - Reports model evaluation metrics (TP, TN, FP, FN, accuracy)
+- Configurable processing delay (default: 6ms between feedbacks)
 
 ### 3. Feature Engineering (`src/fraud_detection/data/preprocess.py`)
 The preprocessing pipeline creates 18 engineered features:
@@ -91,12 +92,14 @@ The system uses a normalized schema with foreign key relationships:
 - **predictions**: Model outputs with fraud probability
 - **fraud_alerts**: High-risk transaction alerts
 - **transaction_feedback**: Ground-truth labels for evaluation
+- **feedback_buffer**: Temporary storage for delayed feedback (PENDING/CONSUMED status)
 
 #### Repositories
 - `txn_repository.py`: Transaction insertion
 - `prediction_repository.py`: Prediction storage
 - `fraud_alert_repository.py`: Alert insertion and updates
 - `feedback_repository.py`: Feedback storage
+- `feed_buffer_repository.py`: Buffer operations with status tracking
 
 ### 5. Machine Learning Model
 
@@ -117,7 +120,26 @@ The system uses a normalized schema with foreign key relationships:
 
 #### Model Threshold
 - Default threshold: 0.5 for binary classification
-- Configurable threshold in consumer (currently set to 0.999992 for demonstration)
+- Configurable threshold in consumer
+
+## Performance Metrics
+
+Based on pipeline test runs:
+
+| Test | Transactions | Processing Time | Avg txn Processing | Notes |
+|------|--------------|-----------------|-------------------|-------|
+| Test 1 | 50,000 | 5 min 38 sec | **0.285 sec/txn** | Avg time from txn to prediction |
+| Test 2 | 50,000 | 9 min 25 sec | **0.426 sec/txn** | With 6ms delay between feedbacks |
+
+**Transaction Throughput**: 
+- The system can process transactions at average speeds between 0.28-0.43 seconds per transaction
+- Higher throughput achieved with larger batch sizes (500 vs 100)
+- Processing speed is affected by feature engineering and model inference time
+
+**Feedback Processing**:
+- With configurable delay (default 6ms between feedbacks)
+- Buffer cleanup ensures PENDING/CONSUMED status tracking
+- Thread-safe database operations with SQLAlchemy
 
 ## Project Structure
 
@@ -141,6 +163,8 @@ fraud-detection-system/
 │   ├── models/                                 # Model loading & prediction
 │   ├── simulator/                              # Transaction & feedback generators
 │   └── streaming/                              # Kafka producers & consumers
+├── tests/
+│   └── pipeline_test_logs.md                    # Pipeline test results
 └── README.md
 ```
 
@@ -154,6 +178,7 @@ fraud-detection-system/
 - ✅ Stores transactions, predictions, and fraud alerts in PostgreSQL
 - ✅ Processes delayed feedback and updates alert statuses
 - ✅ Tracks model performance metrics (TP, TN, FP, FN, accuracy)
+- ✅ Properly handles threading, SQLAlchemy batch operations, and buffer cleanup
 
 **Current Phase**: Development in progress with ongoing experiments documented in Jupyter notebooks. Most exploratory data analysis and model optimization has been completed.
 
@@ -193,11 +218,13 @@ export DB_NAME=fraud_db
 
 1. **Target Leakage Prevention**: Ground-truth fraud labels are extracted before streaming and only sent as delayed feedback, preventing model contamination.
 
-2. **Micro-batching**: Both consumers use configurable batch sizes (default: 100) and timeouts (default: 2 seconds) for efficient processing.
+2. **Micro-batching**: Both consumers use configurable batch sizes (default: 100 transactions, 100 feedbacks) and timeouts (default: 1/2 seconds) for efficient processing.
 
 3. **Foreign Key Relationships**: Predictions require valid transactions, and fraud alerts require valid predictions, ensuring data integrity.
 
-4. **Model Thresholding**: Multiple threshold options available for different precision/recall tradeoffs.
+4. **Buffer Status Tracking**: The `feedback_buffer` table tracks feedback through PENDING → CONSUMED lifecycle, enabling proper cleanup on shutdown.
+
+5. **Configurable Processing Delay**: The FeedbackConsumer supports configurable delays between processing individual feedbacks to simulate realistic processing times.
 
 ## Inspirations
 

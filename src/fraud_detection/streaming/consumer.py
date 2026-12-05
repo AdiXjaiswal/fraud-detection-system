@@ -2,6 +2,7 @@ import json
 import logging
 import time
 import uuid
+import threading
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -11,14 +12,17 @@ from confluent_kafka import Consumer, KafkaError, KafkaException
 from fraud_detection.data.preprocess import preprocess_pipeline
 from fraud_detection.models.predict import get_prediction
 
+from fraud_detection.simulator.feedback_dispatcher import dispatch_feedbacks
+
 from fraud_detection.database.repositories.txn_repository import insert_transaction
 from fraud_detection.database.repositories.prediction_repository import insert_predictions
 from fraud_detection.database.repositories.fraud_alert_repository import insert_fraud_alerts
 
 # Micro-batching default configuration
-BATCH_SIZE = 100          # Trigger processing when 100 events accumulate
-BATCH_TIMEOUT_SEC = 2.0   # Or trigger if 2 seconds elapse with pending events
-MODEL_THRESHOLD = 0.999992
+BATCH_SIZE = 500          # Trigger processing when 500 events accumulate
+BATCH_TIMEOUT_SEC = 1.0   # Or trigger if 1 seconds elapse with pending events
+# MODEL_THRESHOLD = 0.999992 #baseline_logistic_reggression
+MODEL_THRESHOLD = 0.5 #random_forest_classifier_v1
 
 # 18 exact features expected by baseline_logistic_regression model
 FEATURE_COLS = [
@@ -118,7 +122,7 @@ class FraudStreamConsumer:
             "nameDest": "name_dest",
             "oldbalanceDest": "old_balance_dest",
             "newbalanceDest": "new_balance_dest",
-        }).copy()
+        })
 
         # Storing txns into DB
         txns_saved = False
@@ -132,7 +136,7 @@ class FraudStreamConsumer:
 
         # Batch model inference
         try:
-            prediction_df = get_prediction(X_features, return_proba=True)
+            prediction_df = get_prediction(X_features, model_name="random_forest_classifier", return_proba=True)
             prediction_df['transaction_id'] = batch_df['transaction_id'].values
             prediction_df['predicted_label'] = (prediction_df['fraud_probability'] >= self.model_threshold).astype(bool)
             prediction_df['decision'] = np.where(prediction_df['predicted_label'], "FRAUD", "LEGITIMATE")
@@ -173,6 +177,14 @@ class FraudStreamConsumer:
             f"[BATCH PROCESSED #{self.total_batch_count}] Scored {len(batch_df)} transactions | "
             f"Flagged Frauds: {fraud_in_batch} | Cumulative Total: {self.total_transactions_processed}"
         )
+
+        # making request for feedbacks in a separate thread
+        feedback_thread = threading.Thread(
+            target=dispatch_feedbacks,
+            args=(batch_df["transaction_id"].tolist(),),  # Convert to list and make it a tuple
+            name="feedback_request"
+        )
+        feedback_thread.start()
 
         # Log each individual transaction decision
         for idx in range(len(batch_df)):
